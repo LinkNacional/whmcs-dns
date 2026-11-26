@@ -61,6 +61,16 @@ function whmcs_dnspro_create_zone(string $domain, int $clientId, int $serviceId 
         return ['ok' => false, 'error' => 'dominio vazio', 'zone_id' => null, 'ns_ok' => false];
     }
 
+    // Guarda de posse: so provisiona dominio que pertence ao cliente.
+    $domainRow = Capsule::table('tbldomains')
+        ->select('id', 'status')
+        ->where('userid', $clientId)
+        ->where('domain', $domain)
+        ->first();
+    if (!$domainRow) {
+        return ['ok' => false, 'error' => 'dominio nao pertence a esta conta', 'zone_id' => null, 'ns_ok' => false];
+    }
+
     $settings = whmcs_dnspro_settings();
     $config = whmcs_dnspro_provider_config($settings, $domain);
 
@@ -82,12 +92,6 @@ function whmcs_dnspro_create_zone(string $domain, int $clientId, int $serviceId 
     if (!$zone) {
         return ['ok' => false, 'error' => 'zona nao encontrada no banco apos criar', 'zone_id' => null, 'ns_ok' => false];
     }
-
-    $domainRow = Capsule::table('tbldomains')
-        ->select('id', 'status')
-        ->where('userid', $clientId)
-        ->where('domain', $domain)
-        ->first();
 
     $stateRow = [
         'mode' => 'dnspro',
