@@ -135,15 +135,19 @@
 {/if}
 
 <script>
-(function () {
-    var CFG = {
+    window.LKN_DNS = {
         api: {$apiUrl|json_encode nofilter},
         exportUrl: {$exportUrl|json_encode nofilter},
         domain: {$domain|json_encode nofilter},
-        token: {$token|json_encode nofilter},
+        token: {$csrfToken|json_encode nofilter},
         types: {$typesJson nofilter},
         records: {$recordsJson nofilter}
     };
+</script>
+{literal}
+<script>
+(function () {
+    var CFG = window.LKN_DNS || {api:'',domain:'',token:'',types:[],records:[]};
 
     var records = Array.isArray(CFG.records) ? CFG.records : [];
     var importRows = [];
@@ -221,7 +225,7 @@
         document.getElementById('dnsRecordId').value = rec ? rec.id : '';
         document.getElementById('dnsType').value = rec ? rec.type : 'A';
         document.getElementById('dnsName').value = rec ? rec.host : '';
-        document.getElementById('dnsValue').value = rec ? rec.value.replace(/^"|"$/g, '') : '';
+        document.getElementById('dnsValue').value = rec ? String(rec.value).replace(/^"|"$/g, '').replace(/&quot;/g, '"').replace(/&amp;/g, '&') : '';
         document.getElementById('dnsTtl').value = rec ? (rec.ttl || 3600) : 3600;
         document.getElementById('dnsPriority').value = rec && rec.priority != null ? rec.priority : 10;
         document.getElementById('dnsRecordTitle').textContent = rec ? 'Editar registro' : 'Adicionar registro';
@@ -310,7 +314,8 @@
             render();
             if (window.jQuery) { window.jQuery('#dnsImportModal').modal('hide'); }
             var failed = (res.results || []).filter(function (r) { return !r.ok; }).length;
-            alertBox('Importados: ' + (res.created || 0) + (failed ? ' · falhas: ' + failed : ''), failed ? 'warning' : 'success');
+            alertBox('Importados: ' + (res.created || 0) + (failed ? ' · falhas: ' + failed : '') +
+                '. Confira os registros: a importação é um facilitador e não garante a importação completa.', failed ? 'warning' : 'success');
         });
     }
 
@@ -389,4 +394,5 @@
     });
 })();
 </script>
+{/literal}
 {/if}

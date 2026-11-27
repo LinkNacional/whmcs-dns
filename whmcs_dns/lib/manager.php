@@ -56,7 +56,7 @@ function whmcs_dns_manager_validate(string $type, string $name, string $value, i
         return [false, 'TTL deve estar entre 60 e 86400.', []];
     }
 
-    $value = trim($value);
+    $value = trim(html_entity_decode($value, ENT_QUOTES, 'UTF-8'));
     if ($value === '') {
         return [false, 'Informe o valor do registro.', []];
     }
@@ -84,10 +84,14 @@ function whmcs_dns_manager_validate(string $type, string $name, string $value, i
             return [false, 'Prioridade do MX deve estar entre 0 e 65535.', []];
         }
     } elseif ($type === 'TXT') {
-        $v = trim($value);
-        if ($v === '' || $v[0] !== '"' || substr($v, -1) !== '"') {
-            $value = '"' . str_replace('"', '\"', $v) . '"';
+        $v = trim(html_entity_decode($value, ENT_QUOTES, 'UTF-8'));
+        while (strlen($v) >= 2 && $v[0] === '"' && substr($v, -1) === '"') {
+            $v = trim(substr($v, 1, -1));
         }
+        if ($v === '') {
+            return [false, 'Informe o valor do registro.', []];
+        }
+        $value = '"' . str_replace('"', '\\"', $v) . '"';
     }
 
     $data = [
@@ -151,6 +155,32 @@ function whmcs_dns_manager_rows(int $zoneId): array
 }
 
 /**
+ * Token CSRF do manager: derivado do segredo do WHMCS + cliente.
+ * Estavel entre requisicoes (nao depende de escrita em sessao).
+ */
+function whmcs_dns_manager_token(): string
+{
+    $uid = (string) ($_SESSION['uid'] ?? '0');
+    $secret = (string) ($GLOBALS['cc_encryption_hash'] ?? '');
+    if ($secret === '') {
+        $secret = (string) (defined('CC_ENCRYPTION_HASH') ? CC_ENCRYPTION_HASH : 'whmcs-dns-manager');
+    }
+    return substr(hash_hmac('sha256', 'whmcs-dns-manager|' . $uid, $secret), 0, 40);
+}
+
+/**
+ * CSRF proprio: devolve JSON em vez da pagina generica do WHMCS.
+ */
+function whmcs_dns_manager_csrf(): void
+{
+    $token = (string) ($_POST['token'] ?? '');
+    $expected = whmcs_dns_manager_token();
+    if ($token === '' || !hash_equals($expected, $token)) {
+        whmcs_dns_manager_json(['ok' => false, 'error' => 'Sessao expirada. Recarregue a pagina.']);
+    }
+}
+
+/**
  * Dispatcher da API JSON do manager.
  */
 function whmcs_dns_manager_api(array $vars, int $clientId): void
@@ -179,7 +209,7 @@ function whmcs_dns_manager_api(array $vars, int $clientId): void
     }
 
     if ($post) {
-        check_token();
+        whmcs_dns_manager_csrf();
         if ($action !== 'import.apply' && !whmcs_dns_rate_ok($clientId)) {
             whmcs_dns_manager_json(['ok' => false, 'error' => 'Muitas operacoes em pouco tempo. Aguarde um minuto.']);
         }
@@ -187,10 +217,23 @@ function whmcs_dns_manager_api(array $vars, int $clientId): void
 
     try {
         $cardo = whmcs_dns_manager_card($domain);
-        $card = [
-            'domain_name' => $domain,
-            'provider' => (string) (whmcs_dns_manager_settings()['provider'] ?? ''),
-        ];
+        $settings = whmcs_dns_manager_settings();
+        if (!function_exists('whmcs_dnspro_provider_config')) {
+            $serviceLib = __DIR__ . '/service.php';
+            if (file_exists($serviceLib)) {
+                require_once $serviceLib;
+            }
+        }
+        $card = function_exists('whmcs_dnspro_provider_config')
+            ? whmcs_dnspro_provider_config($settings, $domain)
+            : [
+                'domain_name' => $domain,
+                'provider' => (string) ($settings['provider'] ?? ''),
+                'apikey' => (string) ($settings['apikey'] ?? ''),
+                'ns1' => (string) ($settings['ns1'] ?? ''),
+                'ns2' => (string) ($settings['ns2'] ?? ''),
+                'soa_email' => (string) ($settings['soa_email'] ?? ''),
+            ];
 
         if ($action === 'record.add') {
             $type = (string) ($_POST['type'] ?? '');
@@ -267,7 +310,11 @@ function whmcs_dns_manager_api(array $vars, int $clientId): void
         }
 
         if ($action === 'import.apply') {
-            $items = json_decode((string) ($_POST['items'] ?? '[]'), true);
+            $rawItems = (string) ($_POST['items'] ?? '[]');
+            $items = json_decode($rawItems, true);
+            if (!is_array($items) || $items === []) {
+                $items = json_decode(html_entity_decode($rawItems, ENT_QUOTES, 'UTF-8'), true);
+            }
             if (!is_array($items) || $items === []) {
                 whmcs_dns_manager_json(['ok' => false, 'error' => 'Nenhum registro selecionado.']);
             }
@@ -436,6 +483,7 @@ function whmcs_dns_manager_discover(string $domain): array
  */
 function whmcs_dns_manager_parse_zone(string $content, string $domain): array
 {
+    $content = html_entity_decode($content, ENT_QUOTES, 'UTF-8');
     $records = [];
     $skipped = 0;
     $origin = $domain;
@@ -575,7 +623,7 @@ function whmcs_dns_manager_view(array $vars, int $clientId): array
             'nsText' => $ns['ok'] ? implode(', ', $ns['ns']) : '',
             'nsOk' => $ns['ok'],
             'types' => whmcs_dns_manager_types(),
-            'token' => function_exists('generate_token') ? (string) generate_token() : '',
+            'csrfToken' => whmcs_dns_manager_token(),
             'apiUrl' => 'index.php?m=whmcs_dns&view=api',
             'exportUrl' => 'index.php?m=whmcs_dns&view=export&domain=' . urlencode($domain),
             'legacyUrl' => 'index.php?m=whmcs_dns&view=legacy&domain=' . urlencode($domain),
