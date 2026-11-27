@@ -1065,8 +1065,20 @@ function whmcs_dns_clientarea($vars)
     }
 
     $clientId = (int) $_SESSION['uid'];
+    $view = (string) ($_REQUEST['view'] ?? '');
 
-    if ((string) ($_REQUEST['view'] ?? '') === 'nameservers') {
+    if ($view === 'api' || $view === 'export' || $view === '') {
+        require_once __DIR__ . '/lib/manager.php';
+        if ($view === 'api') {
+            whmcs_dns_manager_api($vars, $clientId);
+        }
+        if ($view === 'export') {
+            whmcs_dns_manager_export(strtolower(trim((string) ($_REQUEST['domain'] ?? ''))), $clientId);
+        }
+        return whmcs_dns_manager_view($vars, $clientId);
+    }
+
+    if ($view === 'nameservers') {
         return whmcs_dns_nameservers_view($vars, $clientId);
     }
 
