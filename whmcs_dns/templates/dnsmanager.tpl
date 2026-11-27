@@ -3,11 +3,10 @@
 {else}
 <div class="d-flex flex-wrap align-items-center mb-3" style="gap:.75rem;">
     <div class="flex-grow-1">
-        <h2 class="mb-0">DNS Pro</h2>
+        <h2 class="mb-0">DNS Pro - {$domain|escape}</h2>
         <div class="small text-muted">
-            {$domain|escape}
-            {if $nsText} · Nameservers: {$nsText|escape}{/if}
-            {if !$nsOk} · <span class="text-warning">não foi possível ler os nameservers agora</span>{/if}
+            {if $nsText}Nameservers: {$nsText|escape}{/if}
+            {if !$nsOk}<span class="text-warning">não foi possível ler os nameservers agora</span>{/if}
         </div>
     </div>
     <div class="d-flex" style="gap:.5rem;">

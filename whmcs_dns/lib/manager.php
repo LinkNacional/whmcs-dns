@@ -394,6 +394,7 @@ function whmcs_dns_manager_api(array $vars, int $clientId): void
                 whmcs_dns_manager_json(['ok' => false, 'error' => 'Registro nao encontrado. Atualize a pagina.']);
             }
             $name = whmcs_dns_manager_normalize_name((string) ($_POST['name'] ?? ''), $domain);
+            $oldName = (string) $rec->host;
             [$ok, $err, $data] = whmcs_dns_manager_validate(
                 (string) $rec->type,
                 $name,
@@ -405,10 +406,19 @@ function whmcs_dns_manager_api(array $vars, int $clientId): void
             if (!$ok) {
                 whmcs_dns_manager_json(['ok' => false, 'error' => $err]);
             }
-            $cardo->updateRecord(array_merge($card, whmcs_dns_manager_card_data($data), [
-                'record_id' => $rowId,
-                'old_value' => (string) $rec->value,
-            ]));
+            if ($oldName !== (string) $data['name']) {
+                // Renomear = criar o novo nome e remover o antigo. O provider
+                // (Bunny) ignora o Name no update e o Cardo nao atualiza a
+                // coluna host, entao update no lugar deixaria o registro velho
+                // no DNS.
+                $cardo->addRecord(array_merge($card, whmcs_dns_manager_card_data($data)));
+                $cardo->delRecord(array_merge($card, ['record_id' => $rowId]));
+            } else {
+                $cardo->updateRecord(array_merge($card, whmcs_dns_manager_card_data($data), [
+                    'record_id' => $rowId,
+                    'old_value' => (string) $rec->value,
+                ]));
+            }
             whmcs_dns_audit('update_record', $domain, $clientId, ['registro' => $rowId, 'tipo' => $data['type'], 'host' => $data['name']]);
             whmcs_dns_manager_json(['ok' => true, 'records' => whmcs_dns_manager_rows((int) $zone->id)]);
         }

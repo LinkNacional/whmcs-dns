@@ -70,7 +70,6 @@ add_hook('ClientAreaPrimarySidebar', 2, function ($sidebar) {
     if (empty($_SESSION['uid'])) {
         return;
     }
-    $isManager = ($view === '');
 
     $clientId = (int) $_SESSION['uid'];
     $domainName = trim((string) ($_GET['domain'] ?? ''));
@@ -94,17 +93,12 @@ add_hook('ClientAreaPrimarySidebar', 2, function ($sidebar) {
         $panel->addChild('LknDnsOverview', ['label' => 'Visão geral', 'uri' => $base . '#tabOverview', 'order' => 1]);
         $panel->addChild('LknDnsAutorenew', ['label' => 'Renovação Automática', 'uri' => $base . '#tabAutorenew', 'order' => 2]);
         $panel->addChild('LknDnsReglock', ['label' => 'Trava de Registro', 'uri' => $base . '#tabReglock', 'order' => 3]);
+        // O DNS Pro nao aparece no menu: acesso exclusivo pela tela de DNS (Nomes Servidores).
         $panel->addChild('LknDnsNameservers', [
             'label' => 'DNS (Nomes Servidores)',
             'uri' => 'index.php?m=whmcs_dns&view=nameservers&domain=' . urlencode((string) $domain->domain),
             'order' => 100,
-            'current' => !$isManager,
-        ]);
-        $panel->addChild('LknDnsRecords', [
-            'label' => 'DNS Pro (registros)',
-            'uri' => 'index.php?m=whmcs_dns&domain=' . urlencode((string) $domain->domain),
-            'order' => 110,
-            'current' => $isManager,
+            'current' => true,
         ]);
     }
 });
