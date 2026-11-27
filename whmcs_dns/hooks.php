@@ -60,14 +60,17 @@ add_hook('ClientAreaPrimarySidebar', 1, function ($sidebar) {
     }
 });
 
-/** Sidebar na pagina DNS (Nomes Servidores): mantem o painel de navegacao do dominio. */
+/** Sidebar nas paginas do DNS Pro / DNS (Nomes Servidores): painel de navegacao do dominio. */
 add_hook('ClientAreaPrimarySidebar', 2, function ($sidebar) {
-    if ((string) ($_GET['view'] ?? '') !== 'nameservers') {
+    $module = (string) ($_GET['m'] ?? '');
+    $view = (string) ($_GET['view'] ?? '');
+    if ($module !== 'whmcs_dns' || !in_array($view, ['', 'nameservers'], true)) {
         return;
     }
     if (empty($_SESSION['uid'])) {
         return;
     }
+    $isManager = ($view === '');
 
     $clientId = (int) $_SESSION['uid'];
     $domainName = trim((string) ($_GET['domain'] ?? ''));
@@ -95,7 +98,13 @@ add_hook('ClientAreaPrimarySidebar', 2, function ($sidebar) {
             'label' => 'DNS (Nomes Servidores)',
             'uri' => 'index.php?m=whmcs_dns&view=nameservers&domain=' . urlencode((string) $domain->domain),
             'order' => 100,
-            'current' => true,
+            'current' => !$isManager,
+        ]);
+        $panel->addChild('LknDnsRecords', [
+            'label' => 'DNS Pro (registros)',
+            'uri' => 'index.php?m=whmcs_dns&domain=' . urlencode((string) $domain->domain),
+            'order' => 110,
+            'current' => $isManager,
         ]);
     }
 });

@@ -22,12 +22,74 @@ function whmcs_dns_manager_json(array $payload): void
 
 function whmcs_dns_manager_types(): array
 {
-    return ['A', 'AAAA', 'CNAME', 'TXT', 'MX'];
+    // Tipos suportados pelo provider Bunny e validados em homolog (2026-11-27).
+    // SVCB/HTTPS: Bunny rejeitou o formato de valor atual (HTTP 400), ficam fora.
+    return ['A', 'AAAA', 'CNAME', 'TXT', 'MX', 'SRV', 'CAA', 'NS', 'PTR', 'RDR', 'TLSA'];
+}
+
+/**
+ * Desmembra o valor canonico gravado no banco para edicao na UI.
+ * SRV  -> "weight port target" (+ priority na coluna propria)
+ * CAA  -> "flags tag value"
+ */
+function whmcs_dns_manager_decode(string $type, string $value, $priority): array
+{
+    $out = ['value' => $value, 'priority' => $priority !== null ? (int) $priority : null];
+    if ($type === 'SRV') {
+        if (preg_match('/^(\d+)\s+(\d+)\s+(\S+)$/', trim($value), $m)) {
+            $out['weight'] = (int) $m[1];
+            $out['port'] = (int) $m[2];
+            $out['value'] = $m[3];
+        }
+    } elseif ($type === 'CAA') {
+        if (preg_match('/^(\d+)\s+(\S+)\s+(.+)$/', trim($value), $m)) {
+            $out['flags'] = (int) $m[1];
+            $out['tag'] = strtolower($m[2]);
+            $out['value'] = $m[3];
+        }
+    }
+    return $out;
 }
 
 function whmcs_dns_manager_hostname_ok(string $h): bool
 {
     return (bool) preg_match('/^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/i', $h);
+}
+
+/**
+ * Campos extras do formulario (SRV/CAA).
+ */
+function whmcs_dns_manager_extra_from_post(): array
+{
+    return [
+        'weight' => $_POST['weight'] ?? 0,
+        'port' => $_POST['port'] ?? 0,
+        'flags' => $_POST['flags'] ?? 0,
+        'tag' => $_POST['tag'] ?? '',
+    ];
+}
+
+/**
+ * Traduz o array validado para as chaves que o Cardo espera.
+ */
+function whmcs_dns_manager_card_data(array $data): array
+{
+    $out = [
+        'record_name' => $data['name'],
+        'record_type' => $data['type'],
+        'record_value' => $data['value'],
+        'record_ttl' => $data['ttl'],
+        'record_priority' => $data['priority'],
+    ];
+    if (isset($data['weight'])) {
+        $out['record_weight'] = (int) $data['weight'];
+        $out['record_port'] = (int) $data['port'];
+    }
+    if (isset($data['flags'])) {
+        $out['record_flags'] = (int) $data['flags'];
+        $out['record_tag'] = (string) $data['tag'];
+    }
+    return $out;
 }
 
 function whmcs_dns_manager_normalize_name(string $name, string $domain): string
@@ -46,7 +108,7 @@ function whmcs_dns_manager_normalize_name(string $name, string $domain): string
 /**
  * Valida e normaliza os campos por tipo. Retorna [ok, error, data].
  */
-function whmcs_dns_manager_validate(string $type, string $name, string $value, int $ttl, $priority): array
+function whmcs_dns_manager_validate(string $type, string $name, string $value, int $ttl, $priority, array $extra = []): array
 {
     $type = strtoupper(trim($type));
     if (!in_array($type, whmcs_dns_manager_types(), true)) {
@@ -92,6 +154,58 @@ function whmcs_dns_manager_validate(string $type, string $name, string $value, i
             return [false, 'Informe o valor do registro.', []];
         }
         $value = '"' . str_replace('"', '\\"', $v) . '"';
+    } elseif ($type === 'SRV') {
+        if (!preg_match('/^_[a-z0-9-]+\._(tcp|udp|tls)(\..+)?$/i', $name)) {
+            return [false, 'O nome do SRV deve seguir o formato _servico._protocolo (ex.: _sip._tcp).', []];
+        }
+        $value = rtrim(strtolower($value), '.');
+        if (!whmcs_dns_manager_hostname_ok($value)) {
+            return [false, 'Informe o destino (hostname) valido para o SRV.', []];
+        }
+        $priority = (int) $priority;
+        $weight = (int) ($extra['weight'] ?? 0);
+        $port = (int) ($extra['port'] ?? 0);
+        if ($priority < 0 || $priority > 65535) {
+            return [false, 'Prioridade do SRV deve estar entre 0 e 65535.', []];
+        }
+        if ($weight < 0 || $weight > 65535) {
+            return [false, 'Peso do SRV deve estar entre 0 e 65535.', []];
+        }
+        if ($port < 1 || $port > 65535) {
+            return [false, 'Porta do SRV deve estar entre 1 e 65535.', []];
+        }
+    } elseif ($type === 'CAA') {
+        $flags = (int) ($extra['flags'] ?? 0);
+        $tag = strtolower(trim((string) ($extra['tag'] ?? '')));
+        if (!in_array($flags, [0, 128], true)) {
+            return [false, 'Flags do CAA deve ser 0 ou 128.', []];
+        }
+        if (!in_array($tag, ['issue', 'issuewild', 'iodef'], true)) {
+            return [false, 'Tag do CAA deve ser issue, issuewild ou iodef.', []];
+        }
+        if ($tag === 'iodef') {
+            if (!preg_match('#^(mailto:[^@\s]+@[^\s]+|https?://\S+)$#i', $value)) {
+                return [false, 'Para iodef informe mailto: ou uma URL http(s).', []];
+            }
+        } else {
+            $value = rtrim(strtolower($value), '.');
+            if (!whmcs_dns_manager_hostname_ok($value)) {
+                return [false, 'Informe a autoridade certificadora (hostname) valida.', []];
+            }
+        }
+    } elseif ($type === 'NS' || $type === 'PTR') {
+        $value = rtrim(strtolower($value), '.');
+        if (!whmcs_dns_manager_hostname_ok($value)) {
+            return [false, 'Informe um hostname valido.', []];
+        }
+    } elseif ($type === 'RDR') {
+        if (!preg_match('#^https?://\S+$#i', $value)) {
+            return [false, 'Informe uma URL http(s) valida para o redirecionamento.', []];
+        }
+    } elseif ($type === 'TLSA') {
+        if (!preg_match('/^[0-3]\s+[0-2]\s+[0-2]\s+[0-9a-fA-F]{2,}$/', trim($value))) {
+            return [false, 'TLSA no formato "uso seletor tipo hash" (ex.: 3 1 1 abcdef...).', []];
+        }
     }
 
     $data = [
@@ -99,8 +213,16 @@ function whmcs_dns_manager_validate(string $type, string $name, string $value, i
         'name' => $name,
         'value' => $value,
         'ttl' => $ttl,
-        'priority' => $type === 'MX' ? (int) $priority : null,
+        'priority' => in_array($type, ['MX', 'SRV'], true) ? (int) $priority : null,
     ];
+    if ($type === 'SRV') {
+        $data['weight'] = (int) ($extra['weight'] ?? 0);
+        $data['port'] = (int) ($extra['port'] ?? 0);
+    }
+    if ($type === 'CAA') {
+        $data['flags'] = (int) ($extra['flags'] ?? 0);
+        $data['tag'] = strtolower(trim((string) ($extra['tag'] ?? '')));
+    }
 
     return [true, '', $data];
 }
@@ -142,13 +264,20 @@ function whmcs_dns_manager_rows(int $zoneId): array
 {
     $rows = [];
     foreach (Capsule::table('records')->where('domain_id', $zoneId)->orderBy('type')->orderBy('host')->get() as $r) {
+        $type = (string) $r->type;
+        $decoded = whmcs_dns_manager_decode($type, (string) $r->value, $r->priority);
         $rows[] = [
             'id' => (int) $r->id,
-            'type' => (string) $r->type,
+            'type' => $type,
             'host' => (string) $r->host,
             'value' => (string) $r->value,
             'ttl' => $r->ttl !== null ? (int) $r->ttl : null,
             'priority' => $r->priority !== null ? (int) $r->priority : null,
+            'weight' => $decoded['weight'] ?? null,
+            'port' => $decoded['port'] ?? null,
+            'flags' => $decoded['flags'] ?? null,
+            'tag' => $decoded['tag'] ?? null,
+            'editValue' => $decoded['value'],
         ];
     }
     return $rows;
@@ -243,7 +372,8 @@ function whmcs_dns_manager_api(array $vars, int $clientId): void
                 $name,
                 (string) ($_POST['value'] ?? ''),
                 (int) ($_POST['ttl'] ?? 3600),
-                $_POST['priority'] ?? null
+                $_POST['priority'] ?? null,
+                whmcs_dns_manager_extra_from_post()
             );
             if (!$ok) {
                 whmcs_dns_manager_json(['ok' => false, 'error' => $err]);
@@ -252,13 +382,7 @@ function whmcs_dns_manager_api(array $vars, int $clientId): void
             if ($maxRecords > 0 && Capsule::table('records')->where('domain_id', $zone->id)->count() >= $maxRecords) {
                 whmcs_dns_manager_json(['ok' => false, 'error' => 'Limite de registros desta zona atingido.']);
             }
-            $cardo->addRecord(array_merge($card, [
-                'record_name' => $data['name'],
-                'record_type' => $data['type'],
-                'record_value' => $data['value'],
-                'record_ttl' => $data['ttl'],
-                'record_priority' => $data['priority'],
-            ]));
+            $cardo->addRecord(array_merge($card, whmcs_dns_manager_card_data($data)));
             whmcs_dns_audit('add_record', $domain, $clientId, ['tipo' => $data['type'], 'host' => $data['name']]);
             whmcs_dns_manager_json(['ok' => true, 'records' => whmcs_dns_manager_rows((int) $zone->id)]);
         }
@@ -275,19 +399,15 @@ function whmcs_dns_manager_api(array $vars, int $clientId): void
                 $name,
                 (string) ($_POST['value'] ?? ''),
                 (int) ($_POST['ttl'] ?? 3600),
-                $_POST['priority'] ?? $rec->priority
+                $_POST['priority'] ?? $rec->priority,
+                whmcs_dns_manager_extra_from_post()
             );
             if (!$ok) {
                 whmcs_dns_manager_json(['ok' => false, 'error' => $err]);
             }
-            $cardo->updateRecord(array_merge($card, [
+            $cardo->updateRecord(array_merge($card, whmcs_dns_manager_card_data($data), [
                 'record_id' => $rowId,
-                'record_name' => $data['name'],
-                'record_type' => $data['type'],
-                'record_value' => $data['value'],
                 'old_value' => (string) $rec->value,
-                'record_ttl' => $data['ttl'],
-                'record_priority' => $data['priority'],
             ]));
             whmcs_dns_audit('update_record', $domain, $clientId, ['registro' => $rowId, 'tipo' => $data['type'], 'host' => $data['name']]);
             whmcs_dns_manager_json(['ok' => true, 'records' => whmcs_dns_manager_rows((int) $zone->id)]);
@@ -339,13 +459,7 @@ function whmcs_dns_manager_api(array $vars, int $clientId): void
                     continue;
                 }
                 try {
-                    $cardo->addRecord(array_merge($card, [
-                        'record_name' => $data['name'],
-                        'record_type' => $data['type'],
-                        'record_value' => $data['value'],
-                        'record_ttl' => $data['ttl'],
-                        'record_priority' => $data['priority'],
-                    ]));
+                    $cardo->addRecord(array_merge($card, whmcs_dns_manager_card_data($data)));
                     $created++;
                     $results[] = ['ok' => true, 'item' => $item];
                 } catch (\Throwable $e) {
@@ -590,7 +704,7 @@ function whmcs_dns_manager_view(array $vars, int $clientId): array
 
     if (!$domainRow) {
         return [
-            'pagetitle' => 'DNS Manager',
+            'pagetitle' => 'DNS Pro',
             'templatefile' => 'dnsmanager',
             'requirelogin' => true,
             'breadcrumb' => ['clientarea.php' => 'Área do Cliente', 'clientarea.php?action=domains' => 'Meus Domínios'],
@@ -603,14 +717,14 @@ function whmcs_dns_manager_view(array $vars, int $clientId): array
     $ns = whmcs_dns_get_domain_ns((int) $domainRow->id);
 
     return [
-        'pagetitle' => 'DNS Manager - ' . $domain,
+        'pagetitle' => 'DNS Pro - ' . $domain,
         'templatefile' => 'dnsmanager',
         'requirelogin' => true,
         'breadcrumb' => [
             'clientarea.php' => 'Área do Cliente',
             'clientarea.php?action=domains' => 'Meus Domínios',
             'clientarea.php?action=domaindetails&id=' . (int) $domainRow->id => $domain,
-            'index.php?m=whmcs_dns&domain=' . urlencode($domain) => 'DNS Manager',
+            'index.php?m=whmcs_dns&domain=' . urlencode($domain) => 'DNS Pro',
         ],
         'vars' => [
             'domain' => $domain,
