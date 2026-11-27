@@ -20,6 +20,21 @@ function whmcs_dns_manager_json(array $payload): void
     exit;
 }
 
+/**
+ * Mensagem curta para servico suspenso/encerrado.
+ */
+function whmcs_dns_manager_suspended_message(string $status): string
+{
+    $map = [
+        'suspended' => 'suspenso',
+        'terminated' => 'encerrado',
+        'cancelled' => 'cancelado',
+        'fraud' => 'bloqueado',
+    ];
+    $label = $map[strtolower($status)] ?? 'indisponivel';
+    return 'Servico DNS Pro ' . $label . '. Regularize para gerenciar os registros.';
+}
+
 function whmcs_dns_manager_types(): array
 {
     // Tipos suportados pelo provider Bunny e validados em homolog (2026-11-27).
@@ -329,6 +344,23 @@ function whmcs_dns_manager_api(array $vars, int $clientId): void
     $zone = whmcs_dns_manager_zone($domain, $clientId);
     if (!$zone) {
         whmcs_dns_manager_json(['ok' => false, 'error' => 'DNS nao esta habilitado para este dominio.']);
+    }
+
+    if (!function_exists('whmcs_dnspro_service_state')) {
+        $serviceLib = __DIR__ . '/service.php';
+        if (file_exists($serviceLib)) {
+            require_once $serviceLib;
+        }
+    }
+    if (function_exists('whmcs_dnspro_service_state')) {
+        $svcState = whmcs_dnspro_service_state($domain, $clientId);
+        if (!$svcState['allowed']) {
+            whmcs_dns_manager_json([
+                'ok' => false,
+                'error' => whmcs_dns_manager_suspended_message((string) $svcState['status']),
+                'suspended' => true,
+            ]);
+        }
     }
 
     $post = ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST';
@@ -723,6 +755,29 @@ function whmcs_dns_manager_view(array $vars, int $clientId): array
     }
 
     $domain = (string) $domainRow->domain;
+    if (!function_exists('whmcs_dnspro_service_state')) {
+        $serviceLib = __DIR__ . '/service.php';
+        if (file_exists($serviceLib)) {
+            require_once $serviceLib;
+        }
+    }
+    if (function_exists('whmcs_dnspro_service_state')) {
+        $svcState = whmcs_dnspro_service_state($domain, $clientId);
+        if (!$svcState['allowed']) {
+            return [
+                'pagetitle' => 'DNS Pro - ' . $domain,
+                'templatefile' => 'dnsmanager',
+                'requirelogin' => true,
+                'breadcrumb' => [
+                    'clientarea.php' => 'Área do Cliente',
+                    'clientarea.php?action=domains' => 'Meus Domínios',
+                    'clientarea.php?action=domaindetails&id=' . (int) $domainRow->id => $domain,
+                    'index.php?m=whmcs_dns&domain=' . urlencode($domain) => 'DNS Pro',
+                ],
+                'vars' => ['error' => whmcs_dns_manager_suspended_message((string) $svcState['status'])],
+            ];
+        }
+    }
     $zone = whmcs_dns_manager_zone($domain, $clientId);
     $ns = whmcs_dns_get_domain_ns((int) $domainRow->id);
 

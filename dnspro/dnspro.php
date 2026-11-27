@@ -110,6 +110,8 @@ function dnspro_TerminateAccount(array $params)
     if (!$res['ok']) {
         return 'Falha ao remover a zona: ' . (string) $res['error'];
     }
+    whmcs_dnspro_set_state($domain, $clientId, 'terminated');
+    logActivity("WHMCS-DNS Pro: servico encerrado dominio={$domain} cliente={$clientId}");
 
     return 'success';
 }

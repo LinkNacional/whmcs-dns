@@ -117,6 +117,8 @@
                         <div class="h6 mb-1">DNS Pro
                             {if $dnsProState == 'active'}
                                 <span class="badge badge-success" style="margin-left:.25rem;">ATIVO</span>
+                            {elseif $dnsProState == 'suspended'}
+                                <span class="badge badge-danger" style="margin-left:.25rem;">SUSPENSO</span>
                             {elseif $dnsProState == 'idle'}
                                 <span class="badge badge-info" style="margin-left:.25rem;">Disponível</span>
                             {elseif $dnsProState == 'buy'}
@@ -135,7 +137,9 @@
                 </div>
                 <div class="mt-auto">
                     {if $dnsProState == 'active'}
-                        <a class="btn btn-outline-secondary btn-sm" href="{$dnsManagerUrl|escape}">Gerenciar registros</a>
+                        <a class="btn btn-primary btn-sm" href="{$dnsManagerUrl|escape}">Gerenciar registros</a>
+                    {elseif $dnsProState == 'suspended'}
+                        <span class="small text-muted">Serviço suspenso: regularize para gerenciar os registros.</span>
                     {elseif $dnsProState == 'idle'}
                         {if ($nsOk || $nsCached) && $domainStatus == 'Active'}
                             <form method="post" class="m-0" onsubmit="return confirm('Apontar o domínio para os nameservers do DNS Pro?');">

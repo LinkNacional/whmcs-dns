@@ -978,7 +978,8 @@ function whmcs_dns_nameservers_view(array $vars, int $clientId): array
     // Reconciliacao: se o NS e legivel e nao bate com o modo gravado, o NS manda
     // (ex.: cliente alterou pelo formulario nativo). DirectAdmin x Padrao nao se
     // distingue por NS, entao nao sobrescrevemos directadmin com default.
-    if ($state && $nsInfo['ok']) {
+    $stateBlocked = $state && in_array(strtolower((string) $state->status), ['suspended', 'terminated', 'cancelled', 'fraud'], true);
+    if ($state && $nsInfo['ok'] && !$stateBlocked) {
         $derived = whmcs_dns_resolve_mode(null, $zone, $nsInfo['ns'], $defaultNs);
         $stored = (string) $state->mode;
         $ambiguous = ($derived === 'default' && $stored === 'directadmin');
@@ -996,7 +997,9 @@ function whmcs_dns_nameservers_view(array $vars, int $clientId): array
 
     $cartDnspro = whmcs_dns_cart_url((int) ($vars['cart_pid_dnspro'] ?? 0), (string) $domain->domain);
     $dnsProState = 'none';
-    if ($mode === 'dnspro' && $zone) {
+    if ($stateBlocked && $zone) {
+        $dnsProState = 'suspended';
+    } elseif ($mode === 'dnspro' && $zone) {
         $dnsProState = 'active';
     } elseif (!empty($services['dnspro']) || $zone) {
         $dnsProState = 'idle';

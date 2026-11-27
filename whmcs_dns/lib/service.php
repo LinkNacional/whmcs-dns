@@ -163,6 +163,51 @@ function whmcs_dnspro_delete_zone(string $domain, int $clientId): array
     return ['ok' => true, 'error' => ''];
 }
 
+/**
+ * Status real do servico DNS Pro do dominio.
+ * O status do servico WHMCS (tblhosting) manda sobre o estado gravado.
+ * Retorna ['allowed'=>bool, 'status'=>string, 'service_id'=>int].
+ */
+function whmcs_dnspro_service_state(string $domain, int $clientId): array
+{
+    $domain = strtolower(trim($domain));
+    $domainRow = Capsule::table('tbldomains')
+        ->select('id')
+        ->where('userid', $clientId)
+        ->where('domain', $domain)
+        ->first();
+    if (!$domainRow) {
+        return ['allowed' => false, 'status' => 'unknown', 'service_id' => 0];
+    }
+
+    $state = Capsule::table('mod_whmcs_dns_domain_state')
+        ->where('domain_id', (int) $domainRow->id)
+        ->first();
+    if (!$state) {
+        return ['allowed' => true, 'status' => 'active', 'service_id' => 0];
+    }
+
+    $status = strtolower((string) $state->status);
+    $serviceId = (int) ($state->service_id ?? 0);
+    if ($serviceId > 0) {
+        $svc = Capsule::table('tblhosting')->select('domainstatus')->where('id', $serviceId)->first();
+        if ($svc) {
+            $map = [
+                'active' => 'active',
+                'suspended' => 'suspended',
+                'terminated' => 'terminated',
+                'cancelled' => 'cancelled',
+                'fraud' => 'fraud',
+                'pending' => 'pending',
+            ];
+            $status = $map[strtolower((string) $svc->domainstatus)] ?? $status;
+        }
+    }
+
+    $blocked = in_array($status, ['suspended', 'terminated', 'cancelled', 'fraud'], true);
+    return ['allowed' => !$blocked, 'status' => $status ?: 'active', 'service_id' => $serviceId];
+}
+
 function whmcs_dnspro_set_state(string $domain, int $clientId, string $status): void
 {
     $domain = strtolower(trim($domain));
