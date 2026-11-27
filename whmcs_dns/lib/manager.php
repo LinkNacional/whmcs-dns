@@ -26,6 +26,7 @@ function whmcs_dns_manager_json(array $payload): void
 function whmcs_dns_manager_suspended_message(string $status): string
 {
     $map = [
+        'pending' => 'pendente',
         'suspended' => 'suspenso',
         'terminated' => 'encerrado',
         'cancelled' => 'cancelado',

@@ -204,7 +204,7 @@ function whmcs_dnspro_service_state(string $domain, int $clientId): array
         }
     }
 
-    $blocked = in_array($status, ['suspended', 'terminated', 'cancelled', 'fraud'], true);
+    $blocked = in_array($status, ['pending', 'suspended', 'terminated', 'cancelled', 'fraud'], true);
     return ['allowed' => !$blocked, 'status' => $status ?: 'active', 'service_id' => $serviceId];
 }
 
