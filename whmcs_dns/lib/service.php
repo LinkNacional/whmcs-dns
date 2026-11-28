@@ -265,6 +265,10 @@ function whmcs_dnspro_backup_retention_days(): int
 
 function whmcs_dnspro_provider(array $config)
 {
+    $autoload = __DIR__ . '/../vendor/autoload.php';
+    if (file_exists($autoload)) {
+        require_once $autoload;
+    }
     $class = '\\Namingo\\Cardo\\DNS\\Providers\\' . (string) ($config['provider'] ?? 'Bunny');
     if (!class_exists($class)) {
         throw new \RuntimeException('Provider DNS desconhecido: ' . (string) ($config['provider'] ?? ''));
@@ -288,16 +292,21 @@ function whmcs_dnspro_snapshot_zone(string $domain, int $clientId, int $serviceI
     $config = whmcs_dnspro_provider_config($settings, $domain);
     $zone = Capsule::table('zones')->where('domain_name', $domain)->first();
 
+    // IDs reais da API Bunny (TYPE_MAP do provider): A=0, AAAA=1, CNAME=2, TXT=3, MX=4.
     $typeNames = [
-        1 => 'A', 2 => 'AAAA', 3 => 'CNAME', 4 => 'MX', 5 => 'RDR', 8 => 'SRV',
+        0 => 'A', 1 => 'AAAA', 2 => 'CNAME', 3 => 'TXT', 4 => 'MX', 5 => 'RDR', 8 => 'SRV',
         9 => 'CAA', 10 => 'PTR', 12 => 'NS', 13 => 'SVCB', 14 => 'HTTPS', 15 => 'TLSA',
     ];
     $records = [];
     $source = 'provider';
+    $readOk = false;
 
     try {
         $provider = whmcs_dnspro_provider($config);
-        $raw = $provider->retrieveAllRRsets($domain);
+        // getDomain devolve os registros crus (Type/Value/Weight/Port/Flags/Tag),
+        // diferente de retrieveAllRRsets que normaliza e perde flags/tag do CAA.
+        $zoneRaw = $provider->getDomain($domain);
+        $raw = is_array($zoneRaw) ? ($zoneRaw['Records'] ?? []) : [];
         foreach ((array) $raw as $r) {
             if (!is_array($r) || !isset($r['Type'])) {
                 continue;
@@ -318,27 +327,43 @@ function whmcs_dnspro_snapshot_zone(string $domain, int $clientId, int $serviceI
                 'tag' => (string) ($r['Tag'] ?? ''),
             ];
         }
+        $readOk = true;
     } catch (\Throwable $e) {
         $source = 'database';
         $records = [];
         if ($zone) {
             foreach (Capsule::table('records')->where('domain_id', (int) $zone->id)->get() as $row) {
+                $type = (string) $row->type;
+                $value = (string) $row->value;
+                $weight = 0;
+                $port = 0;
+                $flags = 0;
+                $tag = '';
+                if ($type === 'SRV' && preg_match('/^(\d+)\s+(\d+)\s+(\S+)$/', trim($value), $m)) {
+                    $weight = (int) $m[1];
+                    $port = (int) $m[2];
+                    $value = $m[3];
+                } elseif ($type === 'CAA' && preg_match('/^(\d+)\s+(\S+)\s+(.+)$/', trim($value), $m)) {
+                    $flags = (int) $m[1];
+                    $tag = strtolower($m[2]);
+                    $value = $m[3];
+                }
                 $records[] = [
-                    'type' => (string) $row->type,
+                    'type' => $type,
                     'name' => (string) $row->host,
-                    'value' => (string) $row->value,
+                    'value' => $value,
                     'ttl' => (int) ($row->ttl ?: 300),
                     'priority' => (int) ($row->priority ?? 0),
-                    'weight' => 0,
-                    'port' => 0,
-                    'flags' => 0,
-                    'tag' => '',
+                    'weight' => $weight,
+                    'port' => $port,
+                    'flags' => $flags,
+                    'tag' => $tag,
                 ];
             }
         }
     }
 
-    if ($records === [] && $zone) {
+    if ($records === [] && $zone && !$readOk) {
         return ['ok' => false, 'id' => 0, 'records' => 0, 'error' => 'zona sem registros legiveis; abortando para nao perder dados'];
     }
 
@@ -382,8 +407,8 @@ function whmcs_dnspro_restore_zone(string $domain, int $clientId): array
 
     $payload = json_decode((string) $backup->records_json, true);
     $records = is_array($payload) ? ($payload['records'] ?? []) : [];
-    if ($records === []) {
-        return ['ok' => false, 'restored' => 0, 'error' => 'backup vazio'];
+    if (!is_array($payload)) {
+        return ['ok' => false, 'restored' => 0, 'error' => 'backup ilegivel'];
     }
 
     $settings = whmcs_dnspro_settings();
@@ -409,13 +434,14 @@ function whmcs_dnspro_restore_zone(string $domain, int $clientId): array
         }
     }
 
-    // Idempotencia: nomes/tipos/valores ja presentes
+    // Idempotencia: nomes/tipos/valores ja presentes (registros crus)
     $existing = [];
     try {
         $provider = whmcs_dnspro_provider($config);
-        foreach ((array) $provider->retrieveAllRRsets($domain) as $r) {
+        $zoneRaw = $provider->getDomain($domain);
+        foreach ((array) (is_array($zoneRaw) ? ($zoneRaw['Records'] ?? []) : []) as $r) {
             if (is_array($r)) {
-                $existing[(string) ($r['Name'] ?? '') . '|' . (int) ($r['Type'] ?? 0) . '|' . (string) ($r['Value'] ?? '')] = true;
+                $existing[(string) ($r['Name'] ?? '') . '|' . ((int) ($r['Type'] ?? 0)) . '|' . (string) ($r['Value'] ?? '')] = true;
             }
         }
     } catch (\Throwable $e) {
@@ -425,11 +451,16 @@ function whmcs_dnspro_restore_zone(string $domain, int $clientId): array
     set_time_limit(0);
     @ini_set('max_execution_time', '0');
 
+    $recTypeId = ['A' => 0, 'AAAA' => 1, 'CNAME' => 2, 'TXT' => 3, 'MX' => 4, 'RDR' => 5, 'SRV' => 8, 'CAA' => 9, 'PTR' => 10, 'NS' => 12, 'SVCB' => 13, 'HTTPS' => 14, 'TLSA' => 15];
     $restored = 0;
     $failed = 0;
     foreach ($records as $rec) {
         $type = strtoupper((string) ($rec['type'] ?? ''));
         if ($type === '') {
+            continue;
+        }
+        $key = (string) ($rec['name'] ?? '') . '|' . ((int) ($recTypeId[$type] ?? 0)) . '|' . (string) ($rec['value'] ?? '');
+        if (isset($existing[$key])) {
             continue;
         }
         $data = array_merge($config, [

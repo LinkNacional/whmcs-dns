@@ -67,6 +67,11 @@ function dnspro_CreateAccount(array $params)
     // Cliente que volta dentro da retencao: restaura o snapshot em vez de criar vazio.
     $restore = whmcs_dnspro_restore_zone($domain, $clientId);
     if (!empty($restore['restored'])) {
+        whmcs_dnspro_set_state($domain, $clientId, 'active');
+        $domainId = (int) \WHMCS\Database\Capsule::table('tbldomains')->where('userid', $clientId)->where('domain', $domain)->value('id');
+        if ($domainId > 0) {
+            \WHMCS\Database\Capsule::table('mod_whmcs_dns_domain_state')->where('domain_id', $domainId)->update(['mode' => 'dnspro', 'service_id' => $serviceId]);
+        }
         logActivity("WHMCS-DNS Pro: conta criada com restauracao de backup dominio={$domain} cliente={$clientId} registros={$restore['restored']}");
         return 'success';
     }
@@ -115,11 +120,15 @@ function dnspro_UnsuspendAccount(array $params)
     $clientId = (int) ($params['clientsdetails']['userid'] ?? 0);
 
     $res = whmcs_dnspro_restore_zone($domain, $clientId);
-    if (empty($res['restored'])) {
-        // Sem snapshot: tenta criar a zona para nao deixar o dominio sem DNS.
-        $created = whmcs_dnspro_create_zone($domain, $clientId, (int) ($params['serviceid'] ?? 0));
-        if (!$created['ok']) {
-            return 'Reativacao falhou: ' . (string) ($res['error'] ?: $created['error']);
+    if (empty($res['restored']) && !empty($res['error'])) {
+        // Snapshot ja usado (reativacao repetida) ou inexistente:
+        // se a zona ja existe, nada a fazer; senao tenta criar uma vazia.
+        $zoneExists = \WHMCS\Database\Capsule::table('zones')->where('domain_name', $domain)->first();
+        if (!$zoneExists) {
+            $created = whmcs_dnspro_create_zone($domain, $clientId, (int) ($params['serviceid'] ?? 0));
+            if (!$created['ok']) {
+                return 'Reativacao falhou: ' . (string) ($res['error'] ?: $created['error']);
+            }
         }
     }
 
