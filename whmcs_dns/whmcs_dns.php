@@ -148,6 +148,11 @@ function whmcs_dns_config()
                 'Default' => '100', 'Description' => '0 means unlimited. Applies when a client adds a record.',
             ],
 
+            'backup_retention_days' => [
+                'FriendlyName' => 'Retencao de backup da zona (dias)', 'Type' => 'text', 'Size' => '6',
+                'Default' => '180', 'Description' => 'Backups de zona (suspensao/encerramento) sao expurgados depois deste prazo. Default 180.',
+            ],
+
             'soa_email' => [
                 'FriendlyName' => 'SOA Email',
                 'Type'         => 'text',

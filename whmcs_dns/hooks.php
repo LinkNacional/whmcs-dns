@@ -164,3 +164,20 @@ add_hook('ClientAreaFooterOutput', 1, function () {
 </script>
 HTML;
 });
+
+/** Expurgo diario dos backups de zona vencidos (suspensao/encerramento). */
+add_hook('AfterCronJob', 5, function () {
+    $lib = __DIR__ . '/lib/service.php';
+    if (!file_exists($lib)) {
+        return;
+    }
+    require_once $lib;
+    if (!function_exists('whmcs_dnspro_purge_backups')) {
+        return;
+    }
+    try {
+        whmcs_dnspro_purge_backups(500);
+    } catch (\Throwable $e) {
+        logActivity('WHMCS-DNS Pro: falha no expurgo de backups: ' . mb_substr($e->getMessage(), 0, 200));
+    }
+});

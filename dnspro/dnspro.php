@@ -64,6 +64,13 @@ function dnspro_CreateAccount(array $params)
         return 'Domínio ou cliente ausente no pedido.';
     }
 
+    // Cliente que volta dentro da retencao: restaura o snapshot em vez de criar vazio.
+    $restore = whmcs_dnspro_restore_zone($domain, $clientId);
+    if (!empty($restore['restored'])) {
+        logActivity("WHMCS-DNS Pro: conta criada com restauracao de backup dominio={$domain} cliente={$clientId} registros={$restore['restored']}");
+        return 'success';
+    }
+
     $res = whmcs_dnspro_create_zone($domain, $clientId, $serviceId);
     if (!$res['ok']) {
         return 'Falha ao criar a zona: ' . (string) $res['error'];
@@ -80,8 +87,21 @@ function dnspro_SuspendAccount(array $params)
 
     $domain = (string) ($params['domain'] ?? '');
     $clientId = (int) ($params['clientsdetails']['userid'] ?? 0);
+    $serviceId = (int) ($params['serviceid'] ?? 0);
+
+    // Snapshot antes de derrubar; se nao der para ler a zona, nao apaga.
+    $snap = whmcs_dnspro_snapshot_zone($domain, $clientId, $serviceId, 'suspended');
+    if (!$snap['ok']) {
+        return 'Suspensao abortada: ' . (string) $snap['error'];
+    }
+
+    $res = whmcs_dnspro_delete_zone_strict($domain, $clientId);
+    if (!$res['ok']) {
+        return 'Suspensao parcial: snapshot gerado mas a zona nao foi apagada. ' . (string) $res['error'];
+    }
+
     whmcs_dnspro_set_state($domain, $clientId, 'suspended');
-    logActivity("WHMCS-DNS Pro: servico suspenso dominio={$domain} cliente={$clientId}");
+    logActivity("WHMCS-DNS Pro: servico suspenso e zona removida dominio={$domain} cliente={$clientId} registros_snapshot={$snap['records']}");
     return 'success';
 }
 
@@ -93,8 +113,18 @@ function dnspro_UnsuspendAccount(array $params)
 
     $domain = (string) ($params['domain'] ?? '');
     $clientId = (int) ($params['clientsdetails']['userid'] ?? 0);
+
+    $res = whmcs_dnspro_restore_zone($domain, $clientId);
+    if (empty($res['restored'])) {
+        // Sem snapshot: tenta criar a zona para nao deixar o dominio sem DNS.
+        $created = whmcs_dnspro_create_zone($domain, $clientId, (int) ($params['serviceid'] ?? 0));
+        if (!$created['ok']) {
+            return 'Reativacao falhou: ' . (string) ($res['error'] ?: $created['error']);
+        }
+    }
+
     whmcs_dnspro_set_state($domain, $clientId, 'active');
-    logActivity("WHMCS-DNS Pro: servico reativado dominio={$domain} cliente={$clientId}");
+    logActivity("WHMCS-DNS Pro: servico reativado dominio={$domain} cliente={$clientId} registros_restaurados=" . (int) ($res['restored'] ?? 0));
     return 'success';
 }
 
@@ -106,12 +136,18 @@ function dnspro_TerminateAccount(array $params)
 
     $domain = (string) ($params['domain'] ?? '');
     $clientId = (int) ($params['clientsdetails']['userid'] ?? 0);
-    $res = whmcs_dnspro_delete_zone($domain, $clientId);
-    if (!$res['ok']) {
-        return 'Falha ao remover a zona: ' . (string) $res['error'];
+    $snap = whmcs_dnspro_snapshot_zone($domain, $clientId, (int) ($params['serviceid'] ?? 0), 'terminated');
+    if (!$snap['ok']) {
+        return 'Encerramento abortado: ' . (string) $snap['error'];
     }
+
+    $res = whmcs_dnspro_delete_zone_strict($domain, $clientId);
+    if (!$res['ok']) {
+        return 'Encerramento parcial: snapshot gerado mas a zona nao foi apagada. ' . (string) $res['error'];
+    }
+
     whmcs_dnspro_set_state($domain, $clientId, 'terminated');
-    logActivity("WHMCS-DNS Pro: servico encerrado dominio={$domain} cliente={$clientId}");
+    logActivity("WHMCS-DNS Pro: servico encerrado dominio={$domain} cliente={$clientId} backup_id={$snap['id']} registros={$snap['records']}");
 
     return 'success';
 }
@@ -125,7 +161,20 @@ function dnspro_AdminServicesTabFields(array $params)
     $domain = (string) ($params['domain'] ?? '');
     $zone = \WHMCS\Database\Capsule::table('zones')->where('domain_name', $domain)->first();
 
+    $backups = [];
+    try {
+        whmcs_dnspro_ensure_backup_table();
+        foreach (Capsule::table('mod_whmcs_dns_zone_backup')->where('domain', $domain)->orderBy('id', 'desc')->limit(3)->get() as $b) {
+            $backups[] = '#' . (int) $b->id . ' ' . (string) $b->reason . ' ' . (string) $b->created_at
+                . ' (' . (int) $b->records_count . ' reg)' . ($b->restored_at ? ' restaurado ' . $b->restored_at : '')
+                . ($b->purge_after ? ' expurgo ' . $b->purge_after : '');
+        }
+    } catch (\Throwable $e) {
+        $backups[] = 'erro ao ler backups';
+    }
+
     return [
         'Zona DNS' => $zone ? ('#' . (int) $zone->id . ' (provider: ' . (string) json_decode((string) $zone->config, true)['provider'] . ')') : 'não criada',
+        'Backups' => $backups ? implode(' | ', $backups) : 'nenhum',
     ];
 }
