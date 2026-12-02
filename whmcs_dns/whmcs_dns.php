@@ -706,12 +706,15 @@ function whmcs_dns_domain_services(int $clientId, string $domain): array
         ->where('h.userid', $clientId)
         ->whereRaw('LOWER(h.domain) IN (?, ?)', [$normalized, 'www.' . $normalized])
         ->where('h.domainstatus', 'Active')
-        ->select('h.id', 'p.name as product', 's.type as servertype')
+        ->select('h.id', 'p.name as product', 'p.servertype as product_type', 's.type as server_type')
         ->get();
 
     $out = [];
     foreach ($rows as $r) {
-        $type = (string) ($r->servertype ?? '');
+        // O modulo do PRODUTO (tblproducts.servertype) e a fonte correta.
+        // O tipo do servidor (tblservers.type) fica nulo quando o produto nao
+        // tem servidor associado (server=0), que e o caso do DNS Pro.
+        $type = strtolower((string) ($r->product_type ?: $r->server_type));
         if ($type === 'cpanel') {
             $out['cpanel'] = ['id' => (int) $r->id, 'product' => (string) $r->product];
         } elseif ($type === 'directadmin' || $type === 'directadminExtended') {
