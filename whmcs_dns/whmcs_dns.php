@@ -65,7 +65,7 @@ function whmcs_dns_config()
         'description' => 'DNS management addon enabling zone and record control via external providers',
         'author'      => 'Namingo',
         'language'    => 'english',
-        'version'     => '1.2.0',
+        'version'     => '1.3.0',
         'fields'      => [
             'provider' => [
                 'FriendlyName' => 'Provider',
@@ -135,6 +135,10 @@ function whmcs_dns_config()
                 'FriendlyName' => 'cPanel product ID (link Contratar)', 'Type' => 'text', 'Size' => '8',
                 'Default' => '0', 'Description' => 'ID do produto cPanel no carrinho. 0 desativa o botao Contratar.',
             ],
+            'cart_pid_dnspro' => [
+                'FriendlyName' => 'DNS Pro product ID (link Contratar)', 'Type' => 'text', 'Size' => '8',
+                'Default' => '0', 'Description' => 'ID do produto DNS Pro no carrinho. 0 desativa o botao Contratar.',
+            ],
             'cart_pid_directadmin' => [
                 'FriendlyName' => 'DirectAdmin product ID (link Contratar)', 'Type' => 'text', 'Size' => '8',
                 'Default' => '0', 'Description' => 'ID do produto DirectAdmin no carrinho. 0 desativa o botao Contratar.',
@@ -142,6 +146,11 @@ function whmcs_dns_config()
             'max_records_per_zone' => [
                 'FriendlyName' => 'Maximum Records Per Zone', 'Type' => 'text', 'Size' => '8',
                 'Default' => '100', 'Description' => '0 means unlimited. Applies when a client adds a record.',
+            ],
+
+            'backup_retention_days' => [
+                'FriendlyName' => 'Retencao de backup da zona (dias)', 'Type' => 'text', 'Size' => '6',
+                'Default' => '180', 'Description' => 'Backups de zona (suspensao/encerramento) sao expurgados depois deste prazo. Default 180.',
             ],
 
             'soa_email' => [
@@ -697,16 +706,21 @@ function whmcs_dns_domain_services(int $clientId, string $domain): array
         ->where('h.userid', $clientId)
         ->whereRaw('LOWER(h.domain) IN (?, ?)', [$normalized, 'www.' . $normalized])
         ->where('h.domainstatus', 'Active')
-        ->select('h.id', 'p.name as product', 's.type as servertype')
+        ->select('h.id', 'p.name as product', 'p.servertype as product_type', 's.type as server_type')
         ->get();
 
     $out = [];
     foreach ($rows as $r) {
-        $type = (string) ($r->servertype ?? '');
+        // O modulo do PRODUTO (tblproducts.servertype) e a fonte correta.
+        // O tipo do servidor (tblservers.type) fica nulo quando o produto nao
+        // tem servidor associado (server=0), que e o caso do DNS Pro.
+        $type = strtolower((string) ($r->product_type ?: $r->server_type));
         if ($type === 'cpanel') {
             $out['cpanel'] = ['id' => (int) $r->id, 'product' => (string) $r->product];
         } elseif ($type === 'directadmin' || $type === 'directadminExtended') {
             $out['directadmin'] = ['id' => (int) $r->id, 'product' => (string) $r->product];
+        } elseif ($type === 'dnspro') {
+            $out['dnspro'] = ['id' => (int) $r->id, 'product' => (string) $r->product];
         }
     }
 
@@ -801,10 +815,27 @@ function whmcs_dns_cart_url(int $pid, string $domain): string
         return '';
     }
 
+    // Ciclo: primeiro ciclo habilitado do produto (o DNS Pro e anual).
+    $cycle = 'monthly';
+    $currency = (int) Capsule::table('tblconfiguration')->where('setting', 'Currency')->value('value');
+    $pricing = Capsule::table('tblpricing')
+        ->where('type', 'product')
+        ->where('relid', $pid)
+        ->where('currency', $currency ?: 1)
+        ->first();
+    if ($pricing) {
+        foreach (['monthly', 'quarterly', 'semiannually', 'annually', 'biennially', 'triennially'] as $cand) {
+            if (isset($pricing->{$cand}) && (float) $pricing->{$cand} >= 0) {
+                $cycle = $cand;
+                break;
+            }
+        }
+    }
+
     return $base . '/cart.php?a=add&pid=' . $pid
         . '&carttpl=nexus_cart&domainoption=owndomain'
         . '&sld=' . urlencode($sld) . '&tld=' . urlencode($tld)
-        . '&billingcycle=monthly&skipconfig=1';
+        . '&billingcycle=' . $cycle . '&skipconfig=1';
 }
 
 /**
@@ -873,7 +904,7 @@ function whmcs_dns_nameservers_view(array $vars, int $clientId): array
             } else {
                 $preset = (string) ($_POST['preset'] ?? '');
                 $map = whmcs_dns_ns_map();
-                if (!in_array($preset, ['cpanel', 'directadmin'], true) || !isset($map[$preset])) {
+                if (!in_array($preset, ['cpanel', 'directadmin', 'dnspro'], true) || !isset($map[$preset])) {
                     throw new WhmcsDnsUserException('Serviço inválido.');
                 }
                 if (empty($services[$preset])) {
@@ -881,7 +912,7 @@ function whmcs_dns_nameservers_view(array $vars, int $clientId): array
                 }
                 $targetNs = $map[$preset];
                 $targetMode = $preset;
-                $label = $preset === 'cpanel' ? 'cPanel' : 'DirectAdmin';
+                $label = $preset === 'cpanel' ? 'cPanel' : ($preset === 'dnspro' ? 'DNS Pro' : 'DirectAdmin');
             }
 
             $payload = ['domainid' => $domainId];
@@ -955,7 +986,8 @@ function whmcs_dns_nameservers_view(array $vars, int $clientId): array
     // Reconciliacao: se o NS e legivel e nao bate com o modo gravado, o NS manda
     // (ex.: cliente alterou pelo formulario nativo). DirectAdmin x Padrao nao se
     // distingue por NS, entao nao sobrescrevemos directadmin com default.
-    if ($state && $nsInfo['ok']) {
+    $stateBlocked = $state && in_array(strtolower((string) $state->status), ['suspended', 'terminated', 'cancelled', 'fraud'], true);
+    if ($state && $nsInfo['ok'] && !$stateBlocked) {
         $derived = whmcs_dns_resolve_mode(null, $zone, $nsInfo['ns'], $defaultNs);
         $stored = (string) $state->mode;
         $ambiguous = ($derived === 'default' && $stored === 'directadmin');
@@ -970,6 +1002,18 @@ function whmcs_dns_nameservers_view(array $vars, int $clientId): array
     }
 
     $mode = whmcs_dns_resolve_mode($state, $zone, $nsInfo['ns'], $defaultNs);
+
+    $cartDnspro = whmcs_dns_cart_url((int) ($vars['cart_pid_dnspro'] ?? 0), (string) $domain->domain);
+    $dnsProState = 'none';
+    if ($stateBlocked && $zone) {
+        $dnsProState = 'suspended';
+    } elseif ($mode === 'dnspro' && $zone) {
+        $dnsProState = 'active';
+    } elseif (!empty($services['dnspro']) || $zone) {
+        $dnsProState = 'idle';
+    } elseif ($cartDnspro !== '') {
+        $dnsProState = 'buy';
+    }
     $nsMap = whmcs_dns_ns_map();
     $nsMapText = [];
     foreach ($nsMap as $key => $pair) {
@@ -1009,7 +1053,8 @@ function whmcs_dns_nameservers_view(array $vars, int $clientId): array
             'cartDirectadmin' => whmcs_dns_cart_url((int) ($vars['cart_pid_directadmin'] ?? 0), (string) $domain->domain),
             'nativeNsUrl' => 'clientarea.php?action=domaindetails&id=' . $domainId . '#tabNameservers',
             'dnsManagerUrl' => 'index.php?m=whmcs_dns&domain=' . urlencode((string) $domain->domain),
-            'dnsProState' => $zone ? ($mode === 'dnspro' ? 'active' : 'idle') : 'none',
+            'cartDnspro' => $cartDnspro,
+            'dnsProState' => $dnsProState,
         ],
     ];
 }
@@ -1031,8 +1076,20 @@ function whmcs_dns_clientarea($vars)
     }
 
     $clientId = (int) $_SESSION['uid'];
+    $view = (string) ($_REQUEST['view'] ?? '');
 
-    if ((string) ($_REQUEST['view'] ?? '') === 'nameservers') {
+    if ($view === 'api' || $view === 'export' || $view === '') {
+        require_once __DIR__ . '/lib/manager.php';
+        if ($view === 'api') {
+            whmcs_dns_manager_api($vars, $clientId);
+        }
+        if ($view === 'export') {
+            whmcs_dns_manager_export(strtolower(trim((string) ($_REQUEST['domain'] ?? ''))), $clientId);
+        }
+        return whmcs_dns_manager_view($vars, $clientId);
+    }
+
+    if ($view === 'nameservers') {
         return whmcs_dns_nameservers_view($vars, $clientId);
     }
 

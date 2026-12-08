@@ -60,9 +60,11 @@ add_hook('ClientAreaPrimarySidebar', 1, function ($sidebar) {
     }
 });
 
-/** Sidebar na pagina DNS (Nomes Servidores): mantem o painel de navegacao do dominio. */
+/** Sidebar nas paginas do DNS Pro / DNS (Nomes Servidores): painel de navegacao do dominio. */
 add_hook('ClientAreaPrimarySidebar', 2, function ($sidebar) {
-    if ((string) ($_GET['view'] ?? '') !== 'nameservers') {
+    $module = (string) ($_GET['m'] ?? '');
+    $view = (string) ($_GET['view'] ?? '');
+    if ($module !== 'whmcs_dns' || !in_array($view, ['', 'nameservers'], true)) {
         return;
     }
     if (empty($_SESSION['uid'])) {
@@ -91,6 +93,7 @@ add_hook('ClientAreaPrimarySidebar', 2, function ($sidebar) {
         $panel->addChild('LknDnsOverview', ['label' => 'Visão geral', 'uri' => $base . '#tabOverview', 'order' => 1]);
         $panel->addChild('LknDnsAutorenew', ['label' => 'Renovação Automática', 'uri' => $base . '#tabAutorenew', 'order' => 2]);
         $panel->addChild('LknDnsReglock', ['label' => 'Trava de Registro', 'uri' => $base . '#tabReglock', 'order' => 3]);
+        // O DNS Pro nao aparece no menu: acesso exclusivo pela tela de DNS (Nomes Servidores).
         $panel->addChild('LknDnsNameservers', [
             'label' => 'DNS (Nomes Servidores)',
             'uri' => 'index.php?m=whmcs_dns&view=nameservers&domain=' . urlencode((string) $domain->domain),
@@ -160,4 +163,21 @@ add_hook('ClientAreaFooterOutput', 1, function () {
 })();
 </script>
 HTML;
+});
+
+/** Expurgo diario dos backups de zona vencidos (suspensao/encerramento). */
+add_hook('AfterCronJob', 5, function () {
+    $lib = __DIR__ . '/lib/service.php';
+    if (!file_exists($lib)) {
+        return;
+    }
+    require_once $lib;
+    if (!function_exists('whmcs_dnspro_purge_backups')) {
+        return;
+    }
+    try {
+        whmcs_dnspro_purge_backups(500);
+    } catch (\Throwable $e) {
+        logActivity('WHMCS-DNS Pro: falha no expurgo de backups: ' . mb_substr($e->getMessage(), 0, 200));
+    }
 });
