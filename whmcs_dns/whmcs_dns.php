@@ -65,7 +65,7 @@ function whmcs_dns_config()
         'description' => 'DNS management addon enabling zone and record control via external providers',
         'author'      => 'Namingo',
         'language'    => 'english',
-        'version'     => '1.2.0',
+        'version'     => '1.3.0',
         'fields'      => [
             'provider' => [
                 'FriendlyName' => 'Provider',
